@@ -1,0 +1,47 @@
+.git/
+*.class
+node_modules/
+build/
+dist/
+.hvigor/
+.idea/
+.codegenie/
+.clangd/
+.clang-tidy/
+*.hap
+local.properties
+
+nb_*.jpeg
+layout.json
+l2.json
+
+# 签名材料含私钥/发布 profile,严禁入库(AGENTS.md「一键:重编+打包+签名」)
+签名材料/
+*.p12
+*.p7b
+*.csr
+
+# AGC 凭证与签名材料(含私钥/密码),严禁入库
+.env
+.certs/
+*.cer
+connect-api-cli-token.json
+
+# 原生构建中间产物(ninja/cmake 日志与 .o),不入库
+entry/.cxx/
+
+# 本地审计/取证产物(日志、截图、脚本)
+audit/
+tests/audit-baseline.log
+tests/audit-go.log
+
+# 本地私有配置与签名备份(严禁入库)
+.DS_Store
+build-profile.local.json5
+entry/build/
+entry/.preview/
+yls-vmess-*.json
+yls-vmess-*.yaml
+linux-vmess-*.json
+setup-vmess-*.sh
+*.local

@@ -1,0 +1,168 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#F2F2F7"
+    },
+    {
+      "name": "app_background",
+      "value": "#F2F2F7"
+    },
+    {
+      "name": "surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "surface_selected",
+      "value": "#E6F0FF"
+    },
+    {
+      "name": "primary",
+      "value": "#0664DB"
+    },
+    {
+      "name": "primary_pressed",
+      "value": "#1B53B8"
+    },
+    {
+      "name": "text_primary",
+      "value": "#18181C"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#656570"
+    },
+    {
+      "name": "divider",
+      "value": "#E3E3E8"
+    },
+    {
+      "name": "success",
+      "value": "#087D4B"
+    },
+    {
+      "name": "warning",
+      "value": "#A85B00"
+    },
+    {
+      "name": "error",
+      "value": "#C5221B"
+    },
+    {
+      "name": "protocol_vmess",
+      "value": "#7C3AED"
+    },
+    {
+      "name": "protocol_vless",
+      "value": "#2563EB"
+    },
+    {
+      "name": "protocol_trojan",
+      "value": "#DB2777"
+    },
+    {
+      "name": "protocol_shadowsocks",
+      "value": "#0891B2"
+    },
+    {
+      "name": "protocol_hysteria2",
+      "value": "#EA580C"
+    },
+    {
+      "name": "protocol_tuic",
+      "value": "#15803D"
+    },
+    {
+      "name": "text_disabled",
+      "value": "#8A8A8A"
+    },
+    {
+      "name": "control_disabled",
+      "value": "#BBBBBB"
+    },
+    {
+      "name": "shadow_color",
+      "value": "#40000000"
+    },
+    {
+      "name": "power_icon",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "btn_ring",
+      "value": "#240A59F7"
+    },
+    {
+      "name": "btn_glow",
+      "value": "#660A59F7"
+    },
+    {
+      "name": "bg_page",
+      "value": "#F2F2F7"
+    },
+    {
+      "name": "statsbar_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "mono",
+      "value": "#18181C"
+    },
+    {
+      "name": "text_1",
+      "value": "#18181C"
+    },
+    {
+      "name": "text_2",
+      "value": "#656570"
+    },
+    {
+      "name": "text_3",
+      "value": "#656570"
+    },
+    {
+      "name": "btn_outline",
+      "value": "#E3E3E8"
+    },
+    {
+      "name": "hairline",
+      "value": "#E3E3E8"
+    },
+    {
+      "name": "hairline_2",
+      "value": "#E3E3E8"
+    },
+    {
+      "name": "dot_live",
+      "value": "#16A34A"
+    },
+    {
+      "name": "ring_live",
+      "value": "#6616A34A"
+    },
+    {
+      "name": "warn_fg",
+      "value": "#B45309"
+    },
+    {
+      "name": "fab_bg",
+      "value": "#FF2364D8"
+    },
+    {
+      "name": "fab_running",
+      "value": "#FF12A150"
+    },
+    {
+      "name": "toggle_on",
+      "value": "#28BD69"
+    },
+    {
+      "name": "accent_fill",
+      "value": "#1064F5"
+    },
+    {
+      "name": "segment_bg",
+      "value": "#E9E9EE"
+    }
+  ]
+}

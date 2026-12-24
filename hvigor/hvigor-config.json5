@@ -1,0 +1,15 @@
+{
+  "modelVersion": "6.1.1",
+  "dependencies": {
+    "@ohos/hvigor": "file:/Applications/DevEco-Studio.app/Contents/tools/hvigor/hvigor",
+    "@ohos/hvigor-ohos-plugin": "file:/Applications/DevEco-Studio.app/Contents/tools/hvigor/hvigor-ohos-plugin"
+  },
+  "properties": {
+    "hvigor.dependency.useNpm": false,
+    "ohos.pack.compressLevel": "standard"
+  },
+  "execution": {},
+  "logging": {},
+  "debugging": {},
+  "nodeOptions": {}
+}
