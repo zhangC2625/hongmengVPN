@@ -89,6 +89,17 @@ int parseHttpStatus(const std::string &headers) {
     return std::atoi(headers.c_str() + sp + 1);
 }
 
+bool headerEqualsInsensitive(const std::string &a, const char *b) {
+    size_t i = 0;
+    for (; i < a.size() && b[i] != '\0'; ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return i == a.size() && b[i] == '\0';
+}
+
 std::string toBase64(const uint8_t *data, size_t len) {
     size_t outLen = 0;
     unsigned char buf[64];
@@ -147,7 +158,8 @@ int connectTcpSocket(const std::string &host,
     hints.ai_family = AF_UNSPEC;
 
     struct addrinfo *res = nullptr;
-    int gai = ::getaddrinfo(host.c_str(), portBuf, &hints, &res);
+    const std::string cleanHost = stripIpv6Brackets(host);
+    int gai = ::getaddrinfo(cleanHost.c_str(), portBuf, &hints, &res);
     if (gai != 0 || !res) {
         err = std::string("dns resolve failed: ") + gai_strerror(gai);
         return -1;
@@ -159,6 +171,11 @@ int connectTcpSocket(const std::string &host,
         int fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) {
             lastErrno = errno;
+            continue;
+        }
+        if (!protectSocketFd(fd)) {
+            lastErrno = EPERM;
+            ::close(fd);
             continue;
         }
 #ifdef SO_BINDTODEVICE
@@ -454,7 +471,7 @@ bool OutboundStream::wsHandshake(const OutboundConfig &ob, std::string &err) {
         return false;
     }
     std::string wsKey = toBase64(keyRaw, sizeof(keyRaw));
-    std::string host = ob.effectiveHost();
+    std::string host = formatHostHeader(ob.effectiveHost());
     std::string path = ob.path.empty() ? "/" : ob.path;
     std::string req;
     req.reserve(512);
@@ -469,10 +486,12 @@ bool OutboundStream::wsHandshake(const OutboundConfig &ob, std::string &err) {
         req += "User-Agent: " + ua + "\r\n";
     }
     for (const auto &kv : ob.headers) {
-        if (kv.first == "Host" || kv.first == "host" ||
-            kv.first == "User-Agent" || kv.first == "user-agent" ||
-            kv.first == "Upgrade" || kv.first == "Connection" ||
-            kv.first == "Sec-WebSocket-Key" || kv.first == "Sec-WebSocket-Version") {
+        if (headerEqualsInsensitive(kv.first, "Host") ||
+            headerEqualsInsensitive(kv.first, "User-Agent") ||
+            headerEqualsInsensitive(kv.first, "Upgrade") ||
+            headerEqualsInsensitive(kv.first, "Connection") ||
+            headerEqualsInsensitive(kv.first, "Sec-WebSocket-Key") ||
+            headerEqualsInsensitive(kv.first, "Sec-WebSocket-Version")) {
             continue;
         }
         req += kv.first + ": " + kv.second + "\r\n";
@@ -498,7 +517,7 @@ bool OutboundStream::wsHandshake(const OutboundConfig &ob, std::string &err) {
 
 bool OutboundStream::httpHandshake(const OutboundConfig &ob, std::string &err) {
     std::string method = ob.httpMethod.empty() ? "POST" : ob.httpMethod;
-    std::string host = ob.effectiveHost();
+    std::string host = formatHostHeader(ob.effectiveHost());
     std::string path = ob.path.empty() ? "/" : ob.path;
     std::string req;
     req.reserve(512);
@@ -509,16 +528,12 @@ bool OutboundStream::httpHandshake(const OutboundConfig &ob, std::string &err) {
         req += "User-Agent: " + ua + "\r\n";
     }
     req += "Connection: keep-alive\r\n";
-    req += "Accept-Encoding: gzip, deflate\r\n";
-    req += "Pragma: no-cache\r\n";
     for (const auto &kv : ob.headers) {
-        if (kv.first == "Host" || kv.first == "host" ||
-            kv.first == "User-Agent" || kv.first == "user-agent" ||
-            kv.first == "Connection" || kv.first == "connection" ||
-            kv.first == "Accept-Encoding" || kv.first == "accept-encoding" ||
-            kv.first == "Pragma" || kv.first == "pragma" ||
-            kv.first == "Transfer-Encoding" || kv.first == "transfer-encoding" ||
-            kv.first == "Content-Length" || kv.first == "content-length") {
+        if (headerEqualsInsensitive(kv.first, "Host") ||
+            headerEqualsInsensitive(kv.first, "User-Agent") ||
+            headerEqualsInsensitive(kv.first, "Connection") ||
+            headerEqualsInsensitive(kv.first, "Transfer-Encoding") ||
+            headerEqualsInsensitive(kv.first, "Content-Length")) {
             continue;
         }
         req += kv.first + ": " + kv.second + "\r\n";
@@ -544,28 +559,31 @@ bool OutboundStream::connect(const OutboundConfig &ob,
                              std::string &err) {
     close();
     transport_ = ob.transport;
-    const std::string sni = ob.sni.empty() ? ob.server : ob.sni;
+    const std::string serverHost = stripIpv6Brackets(ob.server);
+    const std::string cleanSni = stripIpv6Brackets(ob.sni);
+    // RFC 6066: never send an IPv4/IPv6 literal as TLS SNI when sni is omitted.
+    const std::string sni = (!cleanSni.empty()) ? cleanSni : (isIpLiteral(serverHost) ? "" : serverHost);
     bucket_ = TrafficProbe::instance().classifyOutbound(ob);
 
-    if (!tcpConnect(ob.server, ob.serverPort, bindIfname, timeoutMs, err)) {
+    if (!tcpConnect(serverHost, ob.serverPort, bindIfname, timeoutMs, err)) {
         return false;
     }
     if (ob.tls) {
-        const bool forceTls12 = isTls12OnlyEndpoint(ob.server, ob.serverPort);
+        const bool forceTls12 = isTls12OnlyEndpoint(serverHost, ob.serverPort);
         const std::string sniArg = forceTls12 ? ("__TLS12__:" + sni) : sni;
         if (!tlsHandshake(sniArg, ob.allowInsecure, timeoutMs, err)) {
             const bool fatalAlert = (err.find("-0x7780") != std::string::npos);
             if (!forceTls12 && fatalAlert) {
                 // Retry once with TLS 1.2 max (some servers reject mbedTLS TLS 1.3 ClientHello with alert 40).
                 close();
-                if (!tcpConnect(ob.server, ob.serverPort, bindIfname, timeoutMs, err)) {
+                if (!tcpConnect(serverHost, ob.serverPort, bindIfname, timeoutMs, err)) {
                     return false;
                 }
                 if (!tlsHandshake("__TLS12__:" + sni, ob.allowInsecure, timeoutMs, err)) {
                     close();
                     return false;
                 }
-                markTls12OnlyEndpoint(ob.server, ob.serverPort);
+                markTls12OnlyEndpoint(serverHost, ob.serverPort);
             } else {
                 close();
                 return false;

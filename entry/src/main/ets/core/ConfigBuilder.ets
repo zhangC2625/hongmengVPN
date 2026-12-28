@@ -159,6 +159,10 @@ function buildTransport(p: Profile): Object | undefined {
     case 'http':
       setIf(t, 'path', p.path, false);
       {
+        const method = (p.httpMethod ?? '').trim().toUpperCase();
+        if (method.length > 0) {
+          t['method'] = method;
+        }
         const headers: Record<string, Object> = {};
         let hasHeader = false;
         if (p.host.length > 0) {
@@ -727,13 +731,14 @@ function buildDnsServer(tag: string, addr: string, detour: string): Record<strin
     if (hostPort.startsWith('[')) {
       const bracket = hostPort.lastIndexOf(']');
       const colon = hostPort.lastIndexOf(':');
-      host = hostPort.substring(0, bracket + 1);
+      host = bracket > 0 ? hostPort.substring(1, bracket) : hostPort;
       if (colon > bracket) {
         portStr = hostPort.substring(colon + 1);
       }
     } else {
+      const firstColon = hostPort.indexOf(':');
       const colon = hostPort.lastIndexOf(':');
-      if (colon > 0) {
+      if (colon > 0 && firstColon === colon) {
         host = hostPort.substring(0, colon);
         portStr = hostPort.substring(colon + 1);
       }
@@ -1483,8 +1488,9 @@ function dnsHostOf(addr: string): string {
     const bracket = rest.lastIndexOf(']');
     return bracket > 0 ? rest.substring(1, bracket) : rest;
   }
+  const firstColon = rest.indexOf(':');
   const colon = rest.lastIndexOf(':');
-  return colon > 0 ? rest.substring(0, colon) : rest;
+  return colon > 0 && firstColon === colon ? rest.substring(0, colon) : rest;
 }
 
 function isIpLiteralHost(host: string): boolean {

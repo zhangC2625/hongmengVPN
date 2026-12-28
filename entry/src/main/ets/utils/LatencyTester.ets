@@ -166,35 +166,16 @@ export function classifyConnectError(message: string): TestResult {
   return result;
 }
 
-/** 单次 TCPing 的原始结果(status/ping/error,id 由调用方补)。 */
-async function tcpPingOnce(host: string, port: number): Promise<TestResult> {
+function stripIpv6Brackets(host: string): string {
+  const t = host.trim();
+  if (t.startsWith('[') && t.endsWith(']') && t.indexOf(':') > 0) {
+    return t.substring(1, t.length - 1);
+  }
+  return t;
+}
+
+async function connectTcpAddress(address: string, port: number): Promise<TestResult> {
   const out: TestResult = { id: '', status: 3, ping: 0, error: '' };
-  const target = host.trim();
-  if (target.length === 0) {
-    out.status = 2;
-    out.error = TestError.DOMAIN_NOT_FOUND;
-    return out;
-  }
-  let address = target;
-  // 对齐 Android :722-732:先解析域名,取解析结果的第一个地址(不挑 v4/v6);
-  // 解析不出来 → status 2 + domain_not_found(:734-739),不是笼统的失败。
-  if (!/^[\d.]+$/.test(address) && address.indexOf(':') < 0) {
-    try {
-      const addrs = await connection.getAddressesByName(target);
-      if (addrs.length > 0) {
-        address = addrs[0].address;
-      } else {
-        address = '';
-      }
-    } catch (e) {
-      address = '';
-    }
-    if (address.length === 0) {
-      out.status = 2;
-      out.error = TestError.DOMAIN_NOT_FOUND;
-      return out;
-    }
-  }
   const ipv6 = address.indexOf(':') >= 0;
   const family = ipv6 ? 2 : 1;
   const client = socket.constructTCPSocketInstance();
@@ -222,6 +203,53 @@ async function tcpPingOnce(host: string, port: number): Promise<TestResult> {
       // ignore
     }
   }
+}
+
+/** 单次 TCPing 的原始结果(status/ping/error,id 由调用方补)。 */
+async function tcpPingOnce(host: string, port: number): Promise<TestResult> {
+  const out: TestResult = { id: '', status: 3, ping: 0, error: '' };
+  const target = stripIpv6Brackets(host);
+  if (target.length === 0) {
+    out.status = 2;
+    out.error = TestError.DOMAIN_NOT_FOUND;
+    return out;
+  }
+  let address = target;
+  let fallbackAddress = '';
+  // 对齐 Android :722-732:先解析域名,首选第一个地址(不挑 v4/v6);
+  // 若首个地址失败且解析列表里存在另一地址族(例如双栈域名 IPv6 在无 v6 网络下失败),
+  // 自动回退尝试另一地址族一次。
+  if (!/^[\d.]+$/.test(address) && address.indexOf(':') < 0) {
+    try {
+      const addrs = await connection.getAddressesByName(target);
+      if (addrs.length > 0) {
+        address = stripIpv6Brackets(addrs[0].address);
+        const firstIsV6 = address.indexOf(':') >= 0;
+        for (let i = 1; i < addrs.length; i++) {
+          const cand = stripIpv6Brackets(addrs[i].address);
+          if (cand.length > 0 && (cand.indexOf(':') >= 0) !== firstIsV6) {
+            fallbackAddress = cand;
+            break;
+          }
+        }
+      } else {
+        address = '';
+      }
+    } catch (e) {
+      address = '';
+    }
+    if (address.length === 0) {
+      out.status = 2;
+      out.error = TestError.DOMAIN_NOT_FOUND;
+      return out;
+    }
+  }
+  const primary = await connectTcpAddress(address, port);
+  if (primary.status === 1 || fallbackAddress.length === 0) {
+    return primary;
+  }
+  const fallback = await connectTcpAddress(fallbackAddress, port);
+  return fallback.status === 1 ? fallback : primary;
 }
 
 /**

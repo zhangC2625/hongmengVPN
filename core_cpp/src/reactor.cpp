@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <net/if.h>
+#include <poll.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -342,10 +343,11 @@ void runTcpWorker(std::shared_ptr<TcpSession> s) {
             ctx->notifyDataReady();
         }
         s->remoteDone.store(true);
+        signalFd(s->upWakeFd);
         ctx->notifyDataReady();
     });
 
-    // Uplink pump on current worker thread (blocks on upWakeFd until data or close)
+    // Uplink pump on current worker thread (pure event-driven wait on upWakeFd; 60s safety net).
     while (!s->closed.load() && !s->remoteDone.load()) {
         std::vector<uint8_t> batch;
         bool hasData = false;
@@ -367,11 +369,10 @@ void runTcpWorker(std::shared_ptr<TcpSession> s) {
             continue;
         }
         if (s->upEof.load()) break;
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(s->upWakeFd, &rfds);
-        struct timeval tv{0, 200000};
-        (void)::select(s->upWakeFd + 1, &rfds, nullptr, nullptr, &tv);
+        struct pollfd pfd{};
+        pfd.fd = s->upWakeFd;
+        pfd.events = POLLIN;
+        (void)::poll(&pfd, 1, 60000);
         drainEventFd(s->upWakeFd);
     }
 
@@ -438,8 +439,9 @@ err_t onTcpAccept(void *arg, struct tcp_pcb *newPcb, err_t err) {
         return ERR_ABRT;
     }
     const FlowKey orig = it->second;
+    const bool isDns = (orig.dstPort == 53);
     bool direct = (ctx->cfg.finalOutbound == "direct") ||
-        (ctx->cfg.bypassLan && (orig.isV6 ? isPrivateV6(orig.dstIp) : isPrivateV4(orig.dstIp)));
+        (!isDns && ctx->cfg.bypassLan && (orig.isV6 ? isPrivateV6(orig.dstIp) : isPrivateV4(orig.dstIp)));
 
     auto s = std::make_shared<TcpSession>();
     s->owner = ctx;
@@ -566,6 +568,10 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
     if (isDirect) {
         int fd = ::socket(entry->flow.isV6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
         if (fd < 0) return;
+        if (!protectSocketFd(fd)) {
+            ::close(fd);
+            return;
+        }
 #ifdef SO_BINDTODEVICE
         if (!ctx->cfg.defaultInterface.empty()) {
             ::setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, ctx->cfg.defaultInterface.c_str(),
@@ -603,16 +609,15 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
                 ssize_t sn = ::sendto(fd, pkt.data(), pkt.size(), 0, reinterpret_cast<struct sockaddr *>(&ss), slen);
                 if (sn > 0) TrafficProbe::instance().addUp(TrafficBucket::Direct, static_cast<uint64_t>(sn));
             }
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(fd, &rfds);
-            FD_SET(entry->wakeFd, &rfds);
-            int maxFd = fd > entry->wakeFd ? fd : entry->wakeFd;
-            struct timeval tv{isDns ? 5 : 2, 0};
-            int sr = ::select(maxFd + 1, &rfds, nullptr, nullptr, &tv);
+            struct pollfd pfds[2]{};
+            pfds[0].fd = fd;
+            pfds[0].events = POLLIN;
+            pfds[1].fd = entry->wakeFd;
+            pfds[1].events = POLLIN;
+            int sr = ::poll(pfds, 2, 60000);
             if (sr > 0) {
-                if (FD_ISSET(entry->wakeFd, &rfds)) drainEventFd(entry->wakeFd);
-                if (FD_ISSET(fd, &rfds)) {
+                if (pfds[1].revents & POLLIN) drainEventFd(entry->wakeFd);
+                if (pfds[0].revents & POLLIN) {
                     ssize_t rn = ::recv(fd, rxBuf.data(), rxBuf.size(), 0);
                     if (rn > 0) {
                         entry->lastActive = std::chrono::steady_clock::now();
@@ -633,10 +638,16 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
     TargetAddr dst;
     buildTargetAddr(entry->flow, dst);
     if (isDns && !ctx->cfg.remoteDns.empty()) {
+        const std::string dnsHost = stripIpv6Brackets(ctx->cfg.remoteDns);
         struct in_addr v4{};
-        if (::inet_pton(AF_INET, ctx->cfg.remoteDns.c_str(), &v4) == 1) {
+        struct in6_addr v6{};
+        if (::inet_pton(AF_INET, dnsHost.c_str(), &v4) == 1) {
             dst.type = TargetAddr::Type::IPv4;
             std::memcpy(dst.ip, &v4, 4);
+            dst.port = ctx->cfg.remoteDnsPort;
+        } else if (::inet_pton(AF_INET6, dnsHost.c_str(), &v6) == 1) {
+            dst.type = TargetAddr::Type::IPv6;
+            std::memcpy(dst.ip, &v6, 16);
             dst.port = ctx->cfg.remoteDnsPort;
         }
     }
@@ -657,12 +668,13 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
         std::thread reader([&]() {
             std::vector<uint8_t> chunk;
             while (!stopPump.load() && !entry->closed.load()) {
-                if (hy2Udp->recv(chunk, 500) && !chunk.empty()) {
+                if (hy2Udp->recv(chunk, 60000) && !chunk.empty()) {
                     entry->lastActive = std::chrono::steady_clock::now();
                     writeUdpReplyToTun(ctx, entry->flow, chunk.data(), chunk.size());
                 }
             }
             entry->closed.store(true);
+            signalFd(entry->wakeFd);
         });
         while (!entry->closed.load()) {
             std::vector<uint8_t> pkt;
@@ -679,11 +691,10 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
                 if (!hy2Udp->send(dst, pkt.data(), pkt.size())) break;
                 continue;
             }
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(entry->wakeFd, &rfds);
-            struct timeval tv{0, 500000};
-            (void)::select(entry->wakeFd + 1, &rfds, nullptr, nullptr, &tv);
+            struct pollfd pfd{};
+            pfd.fd = entry->wakeFd;
+            pfd.events = POLLIN;
+            (void)::poll(&pfd, 1, 60000);
             drainEventFd(entry->wakeFd);
         }
         stopPump.store(true);
@@ -719,6 +730,7 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
             }
         }
         entry->closed.store(true);
+        signalFd(entry->wakeFd);
     });
 
     while (!entry->closed.load()) {
@@ -736,11 +748,10 @@ void runUdpWorker(ReactorCtx *ctx, std::shared_ptr<UdpNatEntry> entry) {
             if (!conn.writePayload(pkt.data(), pkt.size())) break;
             continue;
         }
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(entry->wakeFd, &rfds);
-        struct timeval tv{0, 500000};
-        (void)::select(entry->wakeFd + 1, &rfds, nullptr, nullptr, &tv);
+        struct pollfd pfd{};
+        pfd.fd = entry->wakeFd;
+        pfd.events = POLLIN;
+        (void)::poll(&pfd, 1, 60000);
         drainEventFd(entry->wakeFd);
     }
     stopPump.store(true);
@@ -1128,10 +1139,12 @@ void TunReactor::runLoop() {
 
     while (!stopRequested_.load()) {
         uint32_t waitMs = sys_timeouts_sleeptime();
-        if (waitMs > 1000) waitMs = 1000;
         if (ctx.tcpSessions.empty() && ctx.udpTable.empty()) {
             // Truly idle: sleep longer to minimize CPU wakeups / power!
             waitMs = 60000;
+        } else if (waitMs > 5000) {
+            // Honor lwIP's real timer deadline up to 5s (TUN packets / dataEventFd wake instantly).
+            waitMs = 5000;
         }
         int n = ::epoll_wait(epfd, events, 16, static_cast<int>(waitMs));
         if (stopRequested_.load()) break;

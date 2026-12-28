@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 typedef char *(*CGoStringFunc)(void);
@@ -51,6 +52,8 @@ typedef char *(*CGoTestStopV3Func)(char *);                              // (ses
 typedef char *(*CGoTestInfoV3Func)(char *);                              // (sessionId)
 typedef void (*NativeSetStrFunc)(const char *);
 typedef void (*NativeVoidFunc)(void);
+typedef int (*NativeProtectFdCb)(int);
+typedef void (*NativeSetProtectCbFunc)(NativeProtectFdCb);
 
 enum class CoreState {
     Stopped,
@@ -93,7 +96,62 @@ static NativeSetStrFunc g_setObfsKeyword = nullptr;
 static NativeVoidFunc g_resetObfsTraffic = nullptr;
 static CGoStringFunc g_getObfsTrafficJson = nullptr;
 static CGoStringFunc g_getMemoryStatsJson = nullptr;
+static NativeSetProtectCbFunc g_setProtectFdCb = nullptr;
 static std::string g_backendName;
+
+// Per-socket protect(fd) bridge for API < 22 (HarmonyOS 6.0.0 / API 20-21) where
+// vpnConnection.protectProcessNet() is unavailable. When protectProcessNet() succeeds
+// (API >= 22), g_protectActive remains false and libnativecore incurs zero callback overhead.
+static std::mutex g_protectMu;
+static std::condition_variable g_protectCv;
+static std::unordered_map<int, int> g_protectResults;
+static std::atomic<uint32_t> g_protectSeq{0};
+static std::atomic<bool> g_protectActive{false};
+static napi_threadsafe_function g_protectTsfn = nullptr;
+
+static void EmitString(napi_threadsafe_function tsf, const std::string &text);
+
+static int NativeProtectFdBridge(int fd)
+{
+    napi_threadsafe_function tsfn = nullptr;
+    int seq = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_protectMu);
+        if (!g_protectActive.load() || g_protectTsfn == nullptr) {
+            return -1;
+        }
+        uint32_t raw = g_protectSeq.fetch_add(1) + 1;
+        seq = static_cast<int>(raw & 0x7fffffffU);
+        if (seq == 0) {
+            raw = g_protectSeq.fetch_add(1) + 1;
+            seq = static_cast<int>(raw & 0x7fffffffU);
+            if (seq == 0) {
+                seq = 1;
+            }
+        }
+        g_protectResults[seq] = 1; // 1 = pending, 0 = ok, -1 = fail
+        tsfn = g_protectTsfn;
+    }
+    const std::string payload = std::to_string(seq) + ":" + std::to_string(fd);
+    EmitString(tsfn, payload);
+    std::unique_lock<std::mutex> lock(g_protectMu);
+    const bool done = g_protectCv.wait_for(lock, std::chrono::milliseconds(3000), [seq]() {
+        if (!g_protectActive.load()) {
+            return true;
+        }
+        auto it = g_protectResults.find(seq);
+        return it == g_protectResults.end() || it->second != 1;
+    });
+    int rc = -1;
+    auto it = g_protectResults.find(seq);
+    if (it != g_protectResults.end()) {
+        if (done && it->second == 0) {
+            rc = 0;
+        }
+        g_protectResults.erase(it);
+    }
+    return rc;
+}
 
 struct TsfData {
     std::string text;
@@ -345,6 +403,7 @@ static bool LoadCoreLib(std::string &message)
     g_resetObfsTraffic = reinterpret_cast<NativeVoidFunc>(dlsym(handle, "NativeResetObfsTraffic"));
     g_getObfsTrafficJson = reinterpret_cast<CGoStringFunc>(dlsym(handle, "NativeGetObfsTrafficJson"));
     g_getMemoryStatsJson = reinterpret_cast<CGoStringFunc>(dlsym(handle, "NativeGetMemoryStatsJson"));
+    g_setProtectFdCb = reinterpret_cast<NativeSetProtectCbFunc>(dlsym(handle, "NativeSetProtectFdCallback"));
     if (g_start == nullptr || g_stop == nullptr || g_setTunFd == nullptr) {
         message = chosenName + " 缺少导出符号(CGoStartSingBox/CGoStopSingBox/CGoSetTunFd)";
         g_version = nullptr;
@@ -355,8 +414,12 @@ static bool LoadCoreLib(std::string &message)
         g_resetObfsTraffic = nullptr;
         g_getObfsTrafficJson = nullptr;
         g_getMemoryStatsJson = nullptr;
+        g_setProtectFdCb = nullptr;
         dlclose(handle);
         return false;
+    }
+    if (g_setProtectFdCb != nullptr && g_protectActive.load()) {
+        g_setProtectFdCb(NativeProtectFdBridge);
     }
     g_coreLib = handle;
     g_backendName = (chosenName == "libnativecore.so") ? "native-cpp" : "sing-box";
@@ -1075,6 +1138,82 @@ static napi_value GetCoreBackendNative(napi_env env, napi_callback_info /*info*/
     return out;
 }
 
+static napi_value SetProtectFdCallbackNative(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 1 || argv[0] == nullptr) {
+        napi_throw_type_error(env, nullptr, "setProtectFdCallbackNative expects a callback function");
+        return nullptr;
+    }
+    napi_threadsafe_function tsfn = CreateResultTsf(env, argv[0]);
+    if (tsfn == nullptr) {
+        return nullptr;
+    }
+    napi_threadsafe_function oldTsfn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_protectMu);
+        oldTsfn = g_protectTsfn;
+        g_protectTsfn = tsfn;
+        g_protectResults.clear();
+        g_protectActive.store(true);
+    }
+    if (oldTsfn != nullptr) {
+        napi_release_threadsafe_function(oldTsfn, napi_tsfn_release);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_libMutex);
+        if (g_setProtectFdCb != nullptr) {
+            g_setProtectFdCb(NativeProtectFdBridge);
+        }
+    }
+    g_protectCv.notify_all();
+    return nullptr;
+}
+
+static napi_value AckProtectFdNative(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int seq = 0;
+    bool ok = false;
+    if (argc >= 2 && argv[0] != nullptr && argv[1] != nullptr &&
+        GetArgInt(env, argv[0], seq) && napi_get_value_bool(env, argv[1], &ok) == napi_ok) {
+        std::lock_guard<std::mutex> lock(g_protectMu);
+        auto it = g_protectResults.find(seq);
+        if (it != g_protectResults.end()) {
+            it->second = ok ? 0 : -1;
+        }
+        g_protectCv.notify_all();
+    }
+    return nullptr;
+}
+
+static napi_value ClearProtectFdCallbackNative(napi_env /*env*/, napi_callback_info /*info*/)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_libMutex);
+        if (g_setProtectFdCb != nullptr) {
+            g_setProtectFdCb(nullptr);
+        }
+    }
+    napi_threadsafe_function oldTsfn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_protectMu);
+        g_protectActive.store(false);
+        oldTsfn = g_protectTsfn;
+        g_protectTsfn = nullptr;
+        g_protectResults.clear();
+    }
+    g_protectCv.notify_all();
+    if (oldTsfn != nullptr) {
+        napi_release_threadsafe_function(oldTsfn, napi_tsfn_release);
+    }
+    return nullptr;
+}
+
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports)
 {
@@ -1100,6 +1239,9 @@ static napi_value Init(napi_env env, napi_value exports)
         {"getObfsTrafficNative", nullptr, GetObfsTrafficNative, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getCoreMemoryStatsNative", nullptr, GetCoreMemoryStatsNative, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getCoreBackendNative", nullptr, GetCoreBackendNative, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setProtectFdCallbackNative", nullptr, SetProtectFdCallbackNative, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ackProtectFdNative", nullptr, AckProtectFdNative, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"clearProtectFdCallbackNative", nullptr, ClearProtectFdCallbackNative, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

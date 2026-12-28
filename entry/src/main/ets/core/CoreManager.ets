@@ -257,4 +257,16 @@ export class CoreManager {
   static getCoreBackend(): string {
     return nativeCore.getCoreBackendNative();
   }
+
+  static setProtectFdCallback(onProtectRequest: (req: string) => void): void {
+    nativeCore.setProtectFdCallbackNative(onProtectRequest);
+  }
+
+  static ackProtectFd(seq: number, ok: boolean): void {
+    nativeCore.ackProtectFdNative(seq, ok);
+  }
+
+  static clearProtectFdCallback(): void {
+    nativeCore.clearProtectFdCallbackNative();
+  }
 }

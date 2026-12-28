@@ -2,6 +2,8 @@
 #include "json_mini.hpp"
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <atomic>
 #include <cctype>
 #include <fstream>
 #include <set>
@@ -10,6 +12,8 @@
 namespace ncore {
 
 namespace {
+
+std::atomic<ProtectFdCallback> g_protectFdCb{nullptr};
 
 bool parseDurationSec(const std::string &s, int &out) {
     if (s.empty()) return false;
@@ -51,23 +55,87 @@ void parseHeaders(const JsonValue &hdrObj, std::map<std::string, std::string> &o
 }
 
 bool parseDnsServer(const JsonValue &srv, std::string &hostOut, uint16_t &portOut) {
-    hostOut = srv.getString("server");
+    hostOut = stripIpv6Brackets(srv.getString("server"));
     if (hostOut.empty()) {
-        // Fallback: legacy "address" format
+        // Fallback: legacy "address" format (supports [IPv6]:port and bare IPv6)
         std::string addr = srv.getString("address");
         if (addr.empty()) return false;
         auto pos = addr.find("://");
         if (pos != std::string::npos) addr = addr.substr(pos + 3);
         auto slash = addr.find('/');
         if (slash != std::string::npos) addr = addr.substr(0, slash);
-        hostOut = addr;
+        if (!addr.empty() && addr.front() == '[') {
+            auto rb = addr.find(']');
+            if (rb != std::string::npos) {
+                hostOut = addr.substr(1, rb - 1);
+                if (rb + 1 < addr.size() && addr[rb + 1] == ':') {
+                    long p = std::strtol(addr.substr(rb + 2).c_str(), nullptr, 10);
+                    if (p > 0 && p <= 65535) portOut = static_cast<uint16_t>(p);
+                }
+            } else {
+                hostOut = addr;
+            }
+        } else {
+            auto firstColon = addr.find(':');
+            auto lastColon = addr.rfind(':');
+            if (firstColon != std::string::npos && firstColon == lastColon) {
+                hostOut = addr.substr(0, firstColon);
+                long p = std::strtol(addr.substr(firstColon + 1).c_str(), nullptr, 10);
+                if (p > 0 && p <= 65535) portOut = static_cast<uint16_t>(p);
+            } else {
+                hostOut = addr;
+            }
+        }
     }
-    int64_t p = srv.getInt("server_port", 53);
+    int64_t p = srv.getInt("server_port", 0);
     if (p > 0 && p <= 65535) portOut = static_cast<uint16_t>(p);
     return !hostOut.empty();
 }
 
 } // namespace
+
+std::string stripIpv6Brackets(const std::string &host) {
+    size_t start = 0;
+    size_t end = host.size();
+    while (start < end && std::isspace(static_cast<unsigned char>(host[start]))) ++start;
+    while (end > start && std::isspace(static_cast<unsigned char>(host[end - 1]))) --end;
+    std::string t = host.substr(start, end - start);
+    if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
+        std::string inner = t.substr(1, t.size() - 2);
+        if (inner.find(':') != std::string::npos) {
+            return inner;
+        }
+    }
+    return t;
+}
+
+bool isIpLiteral(const std::string &host) {
+    std::string clean = stripIpv6Brackets(host);
+    if (clean.empty()) return false;
+    struct in_addr v4{};
+    if (::inet_pton(AF_INET, clean.c_str(), &v4) == 1) return true;
+    struct in6_addr v6{};
+    return ::inet_pton(AF_INET6, clean.c_str(), &v6) == 1;
+}
+
+std::string formatHostHeader(const std::string &host) {
+    std::string clean = stripIpv6Brackets(host);
+    if (clean.find(':') != std::string::npos) {
+        return "[" + clean + "]";
+    }
+    return clean;
+}
+
+void setProtectFdCallback(ProtectFdCallback cb) {
+    g_protectFdCb.store(cb, std::memory_order_release);
+}
+
+bool protectSocketFd(int fd) {
+    if (fd < 0) return false;
+    ProtectFdCallback cb = g_protectFdCb.load(std::memory_order_acquire);
+    if (!cb) return true;
+    return cb(fd) == 0;
+}
 
 std::string OutboundConfig::effectiveHost() const {
     if (!host.empty()) return host;
@@ -179,7 +247,7 @@ bool parseCoreConfigJson(const std::string &jsonText, CoreConfig &out, std::stri
             return false;
         }
         if (ob.type == "vmess") {
-            ob.server = obv.getString("server");
+            ob.server = stripIpv6Brackets(obv.getString("server"));
             if (const auto *sp = obv.find("server_port")) {
                 if (!sp->isNumber() || sp->numVal < 1 || sp->numVal > 65535) {
                     err = "vmess server_port must be integer 1..65535";
@@ -247,7 +315,7 @@ bool parseCoreConfigJson(const std::string &jsonText, CoreConfig &out, std::stri
                 }
             }
         } else if (ob.type == "hysteria2") {
-            ob.server = obv.getString("server");
+            ob.server = stripIpv6Brackets(obv.getString("server"));
             if (const auto *sp = obv.find("server_port")) {
                 if (!sp->isNumber() || sp->numVal < 1 || sp->numVal > 65535) {
                     err = "hysteria2 server_port must be integer 1..65535";

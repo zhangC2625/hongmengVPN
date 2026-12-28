@@ -632,10 +632,17 @@ function applyClashTransport(p: Profile, m: YamlNode): void {
     p.host = joinLines(yNode(h2, 'host'));
   }
   const httpOpts = yNode(m, 'http-opts');
-  if (net === 'http' && httpOpts !== null && httpOpts.isMap()) {
+  if ((net === 'http' || net === 'tcp' || net === '') && httpOpts !== null && httpOpts.isMap()) {
+    if (net === 'tcp' || net === '') {
+      p.transport = 'http';
+    }
     p.path = joinLines(yNode(httpOpts, 'path'));
     p.host = joinLines(yHeaderNode(httpOpts, ['Host', 'host']));
     p.userAgent = yHeader(httpOpts, ['User-Agent', 'user-agent']);
+    const method = yStr(httpOpts, 'method').trim().toUpperCase();
+    if (method.length > 0) {
+      p.httpMethod = method;
+    }
   }
   const grpc = yNode(m, 'grpc-opts');
   if (net === 'grpc' && grpc !== null && grpc.isMap()) {
@@ -1159,12 +1166,18 @@ function sbApplyTransport(p: Profile, o: Record<string, Object>): void {
         p.host = firstVal(['Host', 'host']);
         p.userAgent = firstVal(['User-Agent', 'user-agent']);
       }
-      if (p.transport === 'http' && p.host.length === 0) {
-        const rawHost = t['host'];
-        if (Array.isArray(rawHost) && rawHost.length > 0) {
-          p.host = `${rawHost[0]}`.trim();
-        } else if (rawHost !== undefined && rawHost !== null) {
-          p.host = `${rawHost}`.trim();
+      if (p.transport === 'http') {
+        const method = sbStr(t, 'method').trim().toUpperCase();
+        if (method.length > 0) {
+          p.httpMethod = method;
+        }
+        if (p.host.length === 0) {
+          const rawHost = t['host'];
+          if (Array.isArray(rawHost) && rawHost.length > 0) {
+            p.host = `${rawHost[0]}`.trim();
+          } else if (rawHost !== undefined && rawHost !== null) {
+            p.host = `${rawHost}`.trim();
+          }
         }
       }
     } else if (p.transport === 'grpc') {

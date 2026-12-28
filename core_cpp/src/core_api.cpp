@@ -65,6 +65,18 @@ bool parseHttpUrl(const std::string &url, std::string &host, uint16_t &port, std
     std::string authority = slash == std::string::npos ? rest : rest.substr(0, slash);
     path = slash == std::string::npos ? "/" : rest.substr(slash);
     if (authority.empty()) return false;
+    if (authority.front() == '[') {
+        auto rb = authority.find(']');
+        if (rb == std::string::npos || rb <= 1) return false;
+        host = authority.substr(1, rb - 1);
+        if (rb + 1 < authority.size()) {
+            if (authority[rb + 1] != ':') return false;
+            long p = std::strtol(authority.substr(rb + 2).c_str(), nullptr, 10);
+            if (p < 1 || p > 65535) return false;
+            port = static_cast<uint16_t>(p);
+        }
+        return !host.empty();
+    }
     auto colon = authority.rfind(':');
     if (colon != std::string::npos) {
         host = authority.substr(0, colon);
@@ -165,7 +177,7 @@ bool runProbeHttpExchange(bool isTls,
         mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     }
     if (mbedtls_ssl_setup(&ssl, &conf) != 0 ||
-        mbedtls_ssl_set_hostname(&ssl, sniHost.c_str()) != 0) {
+        (!ncore::isIpLiteral(sniHost) && mbedtls_ssl_set_hostname(&ssl, sniHost.c_str()) != 0)) {
         cleanup();
         errOut = "probe tls setup failed";
         return false;
@@ -227,9 +239,13 @@ std::string runUrlProbe(const ncore::OutboundConfig &ob,
     ncore::TargetAddr dst;
     dst.port = port;
     struct in_addr v4{};
+    struct in6_addr v6{};
     if (::inet_pton(AF_INET, host.c_str(), &v4) == 1) {
         dst.type = ncore::TargetAddr::Type::IPv4;
         std::memcpy(dst.ip, &v4, 4);
+    } else if (::inet_pton(AF_INET6, host.c_str(), &v6) == 1) {
+        dst.type = ncore::TargetAddr::Type::IPv6;
+        std::memcpy(dst.ip, &v6, 16);
     } else {
         dst.type = ncore::TargetAddr::Type::Domain;
         dst.host = host;
@@ -237,7 +253,7 @@ std::string runUrlProbe(const ncore::OutboundConfig &ob,
 
     const auto start = std::chrono::steady_clock::now();
     std::string err;
-    std::string req = "HEAD " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+    std::string req = "HEAD " + path + " HTTP/1.1\r\nHost: " + ncore::formatHostHeader(host) + "\r\nConnection: close\r\n\r\n";
     std::vector<uint8_t> resp;
 
     if (ob.type == "direct") {
@@ -487,6 +503,10 @@ char *CGoTestSessionInfoV3(char *sessionId) {
 char *CGoTestActiveSessionsV3(void) {
     std::lock_guard<std::mutex> lock(g_testMu);
     return dupCStr(g_testV3Id);
+}
+
+void NativeSetProtectFdCallback(NativeProtectFdCallback cb) {
+    ncore::setProtectFdCallback(cb);
 }
 
 void NativeSetObfsProbeKeyword(const char *keyword) {

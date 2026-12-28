@@ -1100,19 +1100,46 @@ struct Hysteria2Client::Impl {
         hints.ai_socktype = SOCK_DGRAM;
         hints.ai_family = AF_UNSPEC;
         struct addrinfo *res = nullptr;
+        const std::string serverHost = stripIpv6Brackets(ob.server);
         std::string portStr = std::to_string(ob.serverPort);
-        if (::getaddrinfo(ob.server.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) {
-            err = "DNS resolve failed for hysteria2 server: " + ob.server;
+        if (::getaddrinfo(serverHost.c_str(), portStr.c_str(), &hints, &res) != 0 || !res) {
+            err = "DNS resolve failed for hysteria2 server: " + serverHost;
             return false;
         }
-        std::memcpy(&serverAddr, res->ai_addr, res->ai_addrlen);
-        serverAddrLen = static_cast<socklen_t>(res->ai_addrlen);
-        int family = res->ai_family;
+        // Pick the first candidate with a reachable route when dual-stack returns multiple entries.
+        struct addrinfo *chosen = res;
+        if (res->ai_next != nullptr) {
+            for (auto *ai = res; ai != nullptr; ai = ai->ai_next) {
+                int probeFd = ::socket(ai->ai_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+                if (probeFd < 0) continue;
+#ifdef SO_BINDTODEVICE
+                if (!bindIfname.empty()) {
+                    (void)::setsockopt(probeFd, SOL_SOCKET, SO_BINDTODEVICE, bindIfname.c_str(),
+                                       static_cast<socklen_t>(bindIfname.size() + 1));
+                }
+#endif
+                int rc = ::connect(probeFd, ai->ai_addr, ai->ai_addrlen);
+                ::close(probeFd);
+                if (rc == 0) {
+                    chosen = ai;
+                    break;
+                }
+            }
+        }
+        std::memcpy(&serverAddr, chosen->ai_addr, chosen->ai_addrlen);
+        serverAddrLen = static_cast<socklen_t>(chosen->ai_addrlen);
+        int family = chosen->ai_family;
         ::freeaddrinfo(res);
 
         udpFd = ::socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (udpFd < 0) {
             err = "UDP socket creation failed";
+            return false;
+        }
+        if (!protectSocketFd(udpFd)) {
+            ::close(udpFd);
+            udpFd = -1;
+            err = "UDP socket protect failed";
             return false;
         }
 #ifdef SO_BINDTODEVICE
@@ -1149,12 +1176,10 @@ struct Hysteria2Client::Impl {
             picoquic_set_null_verifier(quic);
         }
 
-        const std::string rawSni = ob.sni.empty() ? ob.server : ob.sni;
-        struct in_addr tmp4{};
-        struct in6_addr tmp6{};
-        const bool isIpLiteral = (::inet_pton(AF_INET, rawSni.c_str(), &tmp4) == 1) ||
-                                 (::inet_pton(AF_INET6, rawSni.c_str(), &tmp6) == 1);
-        const char *sniPtr = (ob.sni.empty() && isIpLiteral) ? nullptr : rawSni.c_str();
+        const std::string cleanSni = stripIpv6Brackets(ob.sni);
+        const std::string rawSni = cleanSni.empty() ? serverHost : cleanSni;
+        const bool isIp = isIpLiteral(rawSni);
+        const char *sniPtr = (cleanSni.empty() && isIp) ? nullptr : rawSni.c_str();
         authHeadersSent = false;
         authRespBuf.clear();
         // Note: picoquic_create_client_cnx() calls picoquic_start_client_cnx() internally.

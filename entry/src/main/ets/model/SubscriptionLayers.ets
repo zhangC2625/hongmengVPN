@@ -25,7 +25,7 @@ import { computeChecksum } from './ConfigSnapshot';
 const IDENTITY_FIELDS: Array<string> = [
   'type', 'server', 'serverPort', 'method', 'password', 'ssPlugin', 'ssPluginOpts',
   'username', 'uuid', 'alterId', 'security', 'flow', 'packetEncoding',
-  'transport', 'path', 'host', 'userAgent', 'serviceName', 'wsEarlyData', 'wsEarlyDataHeaderName',
+  'transport', 'path', 'host', 'httpMethod', 'userAgent', 'serviceName', 'wsEarlyData', 'wsEarlyDataHeaderName',
   'tls', 'sni', 'allowInsecure', 'alpn', 'fingerprint',
   'realityPublicKey', 'realityShortId', 'certificates', 'ech', 'echConfig',
   'upMbps', 'downMbps', 'obfs', 'serverPorts', 'hopInterval',

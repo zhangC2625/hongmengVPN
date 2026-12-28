@@ -204,10 +204,36 @@ export struct ToolsPage {
           const target = `${traffic['activeObfsTarget'] ?? ''}`;
           const isIp = traffic['activeServerIsIp'] === true;
           const strict = traffic['strictAllObfs'] === true;
+          const port = Number(traffic['activePort'] ?? 0);
+          const hasHost = traffic['activeHasHost'] === true;
+          const hasUa = traffic['activeHasUa'] === true;
+          const httpMethod = `${traffic['activeHttpMethod'] ?? ''}`;
           const obfsTag = target.length > 0 ? target : '未配置显式混淆字段';
-          const dnsHint = isIp ? '节点为 IP(零首包直连 DNS)' : '节点为域名(首连需解析 1 次)';
+          const dnsHint = isIp ? 'IP(零DNS)' : '域名(首连DNS)';
+          const risks: Array<string> = [];
+          if (transport === 'hysteria2') {
+            risks.push('UDP/QUIC');
+          } else if (transport === 'tcp') {
+            risks.push('裸TCP');
+          } else {
+            if (traffic['activeHasHost'] !== undefined && !hasHost) {
+              risks.push('缺Host');
+            }
+            if (traffic['activeHasUa'] !== undefined && !hasUa) {
+              risks.push('缺UA');
+            }
+            if (transport === 'http' && (httpMethod.length === 0 || httpMethod === 'POST')) {
+              risks.push('HTTP-POST');
+            }
+          }
+          if (port > 0 && port !== 80 && port !== 8080 && port !== 443) {
+            risks.push(`端口${port}`);
+          }
+          const uaTag = traffic['activeHasUa'] === undefined ? '' : (hasUa ? ' · UA已填' : ' · 无UA');
+          const portTag = port > 0 ? `:${port}` : '';
+          const riskTag = risks.length > 0 ? ` · ⚠跳点风险(${risks.join('/')})` : ' · 体检OK';
           this.obfsNodeSummary =
-            `当前节点: ${transport} · ${obfsTag} · ${strict ? '严格全混淆已开' : '标准模式'} · ${dnsHint}`;
+            `当前节点: ${transport}${portTag} · ${obfsTag}${uaTag} · ${strict ? '严格全混淆已开' : '标准模式'} · ${dnsHint}${riskTag}`;
         }
       }
       const now = new Date();

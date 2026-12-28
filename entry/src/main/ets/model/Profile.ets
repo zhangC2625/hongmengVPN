@@ -49,6 +49,7 @@ export class Profile {
   transport: string = '';
   path: string = '';
   host: string = '';
+  httpMethod: string = '';   // HTTP 伪装方法(如 GET / POST),空 = 内核默认
   userAgent: string = '';    // 自定义 WS/HTTP 请求头 User-Agent(订阅自带或手动填写)
   serviceName: string = '';
   wsEarlyData: number = 0;          // ws 最大早期数据字节

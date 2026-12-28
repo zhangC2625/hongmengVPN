@@ -116,7 +116,7 @@ function validateProfile(value: Object): void {
   requireNumber(value, 'serverPort');
   validateOptionalFields(value,
     ['method', 'password', 'ssPlugin', 'ssPluginOpts', 'username', 'uuid', 'security', 'flow',
-      'packetEncoding', 'transport', 'path', 'host', 'userAgent', 'serviceName', 'wsEarlyDataHeaderName', 'sni', 'alpn',
+      'packetEncoding', 'transport', 'path', 'host', 'httpMethod', 'userAgent', 'serviceName', 'wsEarlyDataHeaderName', 'sni', 'alpn',
       'fingerprint', 'realityPublicKey', 'realityShortId', 'certificates', 'echConfig', 'obfs', 'serverPorts',
       'congestionControl', 'udpRelayMode', 'localAddress', 'privateKey', 'peerPublicKey', 'preSharedKey',
       'reserved', 'sshAuthType', 'privateKeyPassphrase', 'hostKey', 'muxProtocol', 'extra', 'customOutbound',

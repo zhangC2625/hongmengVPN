@@ -466,6 +466,9 @@ function parseVmess(link: string): Profile | null {
   const net = strField(json, 'net', 'tcp');
   const headerType = strField(json, 'type');
   p.transport = net === 'tcp' ? (headerType === 'http' ? 'http' : '') : net;
+  if (net === 'tcp' && headerType === 'http') {
+    p.httpMethod = 'GET';
+  }
   p.path = strField(json, 'path');
   p.host = strField(json, 'host');
   const tls = strField(json, 'tls');

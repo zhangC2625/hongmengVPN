@@ -1,5 +1,13 @@
 # Phase A-D Implementation Status
 
+## v1.1.0（2026-12-28）HarmonyOS 6.0 (API 20) 适配、低功耗改造、IPv6/TCP 修复与防跳点体检
+
+- **API 20 兼容**:`compatibleSdkVersion` 调整为 `6.0.0(20)`;API < 22 自动回退逐 socket `protect(fd)`(`NativeSetProtectFdCallback` + NAPI 桥接),`KeepAliveManager` 按 `sdkApiVersion >= 21` 兼容 `BackgroundMode.TASK_KEEPING`。
+- **低功耗优化**:`reactor.cpp` 移除全部短超时 `select()` 轮询改为事件驱动 `poll(60000)` + 退出 `signalFd`,活跃 `epoll_wait` 上限放宽至 `5s`;`native-cpp` 跳过 `TrafficStream` 轮询;看门狗放宽至 60s/300s。
+- **IPv6 与 TCP/HTTP 修复**:`core_cpp` 新增 `stripIpv6Brackets`/`isIpLiteral`/`formatHostHeader` 并修复 `config.cpp`/`transport.cpp`/`hysteria2_client.cpp`/`core_api.cpp`/`reactor.cpp` 与 `ConfigBuilder.ets`/`ProfileEdit.ets`/`LatencyTester.ets`;新增 `httpMethod` 字段、兼容 YAML `network: tcp`+`http-opts`、`vmess://` TCP+HTTP 默认 `GET`。
+- **防跳点加固**:`wsHandshake`/`httpHandshake` 大小写不敏感去重并清理硬编码头;`VpnExtAbility.ets` 与 `ToolsPage.ets`(底栏「状态」)新增脱敏混淆体检日志与跳点风险提示。
+- **版本号统一**:`AppScope/app.json5` = `10100` / `1.1.0`,根与 `entry/oh-package.json5` = `1.1.0`。详见 `CHANGELOG.md`。
+
 ## 2026-12-24 严格全混淆 + IPv6 零泄漏修复 + 保活与安全加固
 
 - **HarmonyOS 7.0.130 IPv6 全量捕获修复**:对照 `FlClash`/`TunBox` 字节码发现 `hasGateway: false` 时 `gateway.address` 必须传空串 `""`,且 `::/0` 及 `8000::/1` 无法进入内核 `/proc/net/ipv6_route`。`VpnExtAbility.ets` 已改用避开 `fc00::/7`、`fe80::/10`、`ff00::/8` 的 8 段非默认前缀 + `v4Dns/32` + `fdfe:dcba:9876::2/128` + `dnsAddresses` 补齐 IPv6 DNS + `isBlocking: false`。

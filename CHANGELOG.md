@@ -1,5 +1,36 @@
 # 更新日志（CHANGELOG）
 
+## v1.1.0（2026-12-28）— HarmonyOS 6.0 (API 20) 适配、低功耗改造、IPv6/TCP 修复与防跳点体检
+
+### 适配与低功耗
+- **兼容 HarmonyOS 6.0.0（API 20）**（`build-profile.json5`）：`compatibleSdkVersion` 调整为 `6.0.0(20)`（`targetSdkVersion` 保持 `6.1.1(24)`）。
+- **API < 22 逐 socket `protect(fd)` 回退**（`core_cpp/include/native_core.h`、`core_cpp/src/{config.*,core_api.cpp,transport.cpp,hysteria2_client.cpp,reactor.cpp}`、`entry/src/main/cpp/napi_init.cpp`、`CoreManager.ets`、`VpnExtAbility.ets`）：API ≥ 22 优先使用进程级 `protectProcessNet()`（零回调开销），API 20/21 或不可用时自动回退至逐 socket `protect(fd)`；停止前解除回调防止等待线程卡死。
+- **后台保活 API 守卫**（`KeepAliveManager.ets`）：按 `sdkApiVersion >= 21` 区分 `ContinuousTaskRequest`/`MODE_TASK_KEEPING` 与旧版 `BackgroundMode.TASK_KEEPING`，看门狗间隔放宽为前台 60s / 后台 300s。
+- **消除短周期轮询与无效重连**：
+  - `reactor.cpp` 移除全部短超时 `select()` 轮询，改为事件驱动 `poll(..., 60000)` 并补齐退出路径 `signalFd`；活跃态 `epoll_wait` 上限由 `1s` 放宽至 `5s`；
+  - `VpnExtAbility.ets` 在 `native-cpp` 内核下跳过 `TrafficStream` WebSocket 轮询，避免每 10s 无效重连唤醒。
+
+### 修复（IPv6 与 TCP/HTTP 伪装节点）
+- **IPv6 字面量与双栈回退**（`core_cpp/src/{config.*,transport.cpp,hysteria2_client.cpp,core_api.cpp,reactor.cpp}`、`ConfigBuilder.ets`、`ProfileEdit.ets`、`LatencyTester.ets`）：
+  - 新增 `stripIpv6Brackets()` / `isIpLiteral()` / `formatHostHeader()`，统一剥离 `[240e:...]` 方括号并修复 `parseDnsServer()`、`buildDnsServer()`、`dnsHostOf()`、`parseHttpUrl()`、`runUrlProbe()`、`remoteDns` 覆盖对 IPv6 的解析缺陷；
+  - `transport.cpp` / `core_api.cpp` 不再将 IP 字面量传入 `mbedtls_ssl_set_hostname()`；WS/HTTP/探针的 `Host:` 头对裸 IPv6 自动补方括号；
+  - `LatencyTester.tcpPingOnce()` 与 `Hysteria2Client` 在双栈域名返回多地址时支持路由不可达自动回退另一地址族。
+- **TCP/HTTP 伪装兼容**（`Profile.ets`、`SubscriptionLayers.ets`、`Backup.ets`、`Subscription.ets`、`LinkParser.ets`、`ConfigBuilder.ets`）：
+  - 新增 `httpMethod` 字段并纳入身份指纹与备份白名单，透传 `transport.http.method`；
+  - Clash YAML 支持 `network: tcp`（或省略 `network`）搭配 `http-opts`；`vmess://` 的 `net=tcp&type=http` 默认使用 `GET`。
+
+### 防跳点加固与诊断
+- **消除 WS/HTTP 重复请求头**（`core_cpp/src/transport.cpp`）：`wsHandshake()` 与 `httpHandshake()` 改用大小写不敏感去重，并移除 `httpHandshake()` 硬编码的 `Accept-Encoding` 与 `Pragma` 头。
+- **混淆体检日志与状态页提示**（`VpnExtAbility.ets`、`ToolsPage.ets`）：连接时打印脱敏体检日志 `[vpn] 混淆体检: ...`，底栏「状态」页展示传输/端口/混淆目标/UA 状态及跳点风险标签（缺 `Host`、缺 `UA`、非常规端口、`UDP/QUIC`、裸 `TCP`、`HTTP-POST`）。
+- **DNS 分流一致性**（`core_cpp/src/reactor.cpp`）：`onTcpAccept` 的 `bypassLan` 判定补齐 `!isDns &&`，与 UDP 保持一致。
+
+### 真机实测摘要
+- **HarmonyOS 6.0.0.130（SP25 / API 22，蜂窝 `rmnet0` & Wi-Fi `wlan0`）**：
+  - 460 MB 下载捕获率 **`97.38%`**，静默期 `:vpn` CPU **`1.88%`**（单核），总 PSS **20.3–20.8 MB**（`ark ts heap` **4.4 MB**）；
+  - 视频会话（`T0 → 11:20:40`）：`rmnet0` RX `+7.40 MB` vs `vpn-tun` RX `+7.31 MB`（**98.74%**），`Icmp6InDestUnreachs = 12,451`，第三方应用 **0 条 IPv4/IPv6 绕过**（仅系统特权 UID `1001`/`7008`/`7023` 与 `rmnet_ims00` 硬豁免）。
+
+---
+
 ## 2026-12-24 — 严格全混淆 + IPv6 零泄漏修复 + 保活与安全加固
 
 本版基于纯 C/C++ 原生内核（`libnativecore.so`，零 Go、零 OpenSSL，stripped 约 **1.1 MB**，Release 未签名 HAP 约 **3.2 MB**），在 HarmonyOS 7.0.130 真机上完成多应用与长时运行闭环验证。

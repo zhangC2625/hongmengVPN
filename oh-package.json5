@@ -1,7 +1,7 @@
 {
   "modelVersion": "6.1.1",
   "name": "hongmengvpn",
-  "version": "1.0",
+  "version": "1.1.0",
   "description": "轻量级 sing-box VPN client for HarmonyOS",
   "main": "",
   "author": "",

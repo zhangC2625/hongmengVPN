@@ -1,6 +1,7 @@
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
 import common from '@ohos.app.ability.common';
+import deviceInfo from '@ohos.deviceInfo';
 import BusinessError from '@ohos.base';
 import { LogStore } from '../model/Store';
 import { shouldHoldTransfer, transferNeedsWarn, TRANSFER_CANCEL_MS } from './KeepAlivePolicy';
@@ -26,8 +27,8 @@ import { shouldHoldTransfer, transferNeedsWarn, TRANSFER_CANCEL_MS } from './Kee
  */
 const REARM_BACKOFF_GENERAL_MS: number = 3000;
 const REARM_BACKOFF_LOW_SPEED_MS: number = 15000;
-const WATCHDOG_INTERVAL_MS: number = 30000;
-const WATCHDOG_BG_INTERVAL_MS: number = 120000;
+const WATCHDOG_INTERVAL_MS: number = 60000;
+const WATCHDOG_BG_INTERVAL_MS: number = 300000;
 
 export class KeepAliveManager {
   private static context: common.UIAbilityContext | null = null;
@@ -233,14 +234,27 @@ export class KeepAliveManager {
       const agent = await KeepAliveManager.buildAgent(context);
       if (!KeepAliveManager.taskKeepingDenied) {
         try {
-          const req = new backgroundTaskManager.ContinuousTaskRequest();
-          req.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_TASK_KEEPING];
-          req.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_NORMAL_NOTIFICATION];
-          req.wantAgent = agent;
-          await backgroundTaskManager.startBackgroundRunning(context, req);
+          let apiLevel = 20;
+          try {
+            apiLevel = deviceInfo.sdkApiVersion;
+          } catch (e) {
+            apiLevel = 20;
+          }
+          if (apiLevel >= 21) {
+            const req = new backgroundTaskManager.ContinuousTaskRequest();
+            req.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_TASK_KEEPING];
+            req.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_NORMAL_NOTIFICATION];
+            req.wantAgent = agent;
+            await backgroundTaskManager.startBackgroundRunning(context, req);
+          } else {
+            // HarmonyOS 6.0.0(API 20) 无 ContinuousTaskRequest/MODE_TASK_KEEPING(@since 21),
+            // 回退至 BackgroundMode.TASK_KEEPING(@since 9)。
+            await backgroundTaskManager.startBackgroundRunning(
+              context, backgroundTaskManager.BackgroundMode.TASK_KEEPING, agent);
+          }
           KeepAliveManager.vpnTaskActive = true;
           KeepAliveManager.vpnTaskType = 'taskKeeping';
-          LogStore.addLog('[app] VPN 保活已启动: taskKeeping');
+          LogStore.addLog(`[app] VPN 保活已启动: taskKeeping(API=${apiLevel})`);
           return true;
         } catch (e) {
           const be = e as BusinessError;

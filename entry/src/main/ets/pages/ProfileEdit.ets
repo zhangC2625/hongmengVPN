@@ -184,7 +184,11 @@ struct ProfileEdit {
         ? `Custom-${Date.now() % 10000}`
         : `${this.p.server.trim()}:${this.p.serverPort}`;
     }
-    this.p.server = this.p.server.trim();
+    let cleanServer = this.p.server.trim();
+    if (cleanServer.startsWith('[') && cleanServer.endsWith(']') && cleanServer.indexOf(':') > 0) {
+      cleanServer = cleanServer.substring(1, cleanServer.length - 1);
+    }
+    this.p.server = cleanServer;
     try {
       await initStore(this.context);
       const profiles = await loadProfiles();

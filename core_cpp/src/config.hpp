@@ -78,6 +78,15 @@ struct CoreConfig {
     const OutboundConfig *resolveActiveOutbound(const std::string &tag) const;
 };
 
+using ProtectFdCallback = int (*)(int fd);
+void setProtectFdCallback(ProtectFdCallback cb);
+bool protectSocketFd(int fd);
+
+/* IPv6 literal normalization helpers shared across config, transport, Hy2, and probe. */
+std::string stripIpv6Brackets(const std::string &host);
+bool isIpLiteral(const std::string &host);
+std::string formatHostHeader(const std::string &host);
+
 bool parseCoreConfigJson(const std::string &jsonText, CoreConfig &out, std::string &err);
 bool loadCoreConfigFile(const std::string &path, CoreConfig &out, std::string &err);
 

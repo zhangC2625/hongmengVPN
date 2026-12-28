@@ -29,6 +29,8 @@ char *CGoTestSessionInfoV3(char *sessionId);
 char *CGoTestActiveSessionsV3(void);
 
 /* ---- Native extensions: obfs-path traffic probe & process memory stats ---- */
+typedef int (*NativeProtectFdCallback)(int fd);
+void NativeSetProtectFdCallback(NativeProtectFdCallback cb);
 void NativeSetObfsProbeKeyword(const char *keyword);
 void NativeResetObfsTraffic(void);
 char *NativeGetObfsTrafficJson(void);

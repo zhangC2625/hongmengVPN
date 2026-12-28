@@ -22,3 +22,6 @@ export const resetObfsTrafficNative: () => void;
 export const getObfsTrafficNative: () => string;
 export const getCoreMemoryStatsNative: () => string;
 export const getCoreBackendNative: () => string;
+export const setProtectFdCallbackNative: (onProtectRequest: (req: string) => void) => void;
+export const ackProtectFdNative: (seq: number, ok: boolean) => void;
+export const clearProtectFdCallbackNative: () => void;

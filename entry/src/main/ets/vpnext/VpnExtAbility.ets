@@ -184,6 +184,10 @@ export default class VpnExtAbility extends VpnExtensionAbility {
   private activeNodeTransport: string = '';
   private activeNodeObfsTarget: string = '';
   private activeNodeServerIsIp: boolean = false;
+  private activeNodePort: number = 0;
+  private activeNodeHasHost: boolean = false;
+  private activeNodeHasUa: boolean = false;
+  private activeNodeHttpMethod: string = '';
   private activeStrictAllObfs: boolean = true;
 
   onCreate(want: Want): void {
@@ -428,9 +432,8 @@ export default class VpnExtAbility extends VpnExtensionAbility {
       // ignore
     }
     try {
-      // 先停内核再解除 pin。
-      // 否则 stopCore 期间若后台刷新/GC 运行，已解除固定的旧版本文件理论上可能被回收。
-      // 会话资源稳定性的生命周期应覆盖到内核完全停止为止。
+      // 先解除 protect(fd) 回调唤醒任何等待中的 socket 建连线程，再停内核、再解除 pin。
+      CoreManager.clearProtectFdCallback();
       await withTimeout(CoreManager.stopCore(), 8000, '停止内核超时');
     } catch (e) {
       const msg = e instanceof Error ? e.message : `${e}`;
@@ -685,6 +688,10 @@ export default class VpnExtAbility extends VpnExtensionAbility {
       'activeTransport': this.activeNodeTransport,
       'activeObfsTarget': this.activeNodeObfsTarget,
       'activeServerIsIp': this.activeNodeServerIsIp,
+      'activePort': this.activeNodePort,
+      'activeHasHost': this.activeNodeHasHost,
+      'activeHasUa': this.activeNodeHasUa,
+      'activeHttpMethod': this.activeNodeHttpMethod,
       'strictAllObfs': this.activeStrictAllObfs
     };
     let mem: Record<string, Object> = {};
@@ -992,6 +999,7 @@ export default class VpnExtAbility extends VpnExtensionAbility {
     const explicitHost = (node.host || '').trim();
     const explicitSni = (node.sni || '').trim();
     const explicitPath = (node.path || '').trim();
+    const explicitUa = (node.userAgent || '').trim();
     this.activeNodeObfsTarget = netType === 'hysteria2'
       ? (node.obfs.length > 0 ? node.obfs : (explicitSni.length > 0 ? `SNI:${explicitSni}` : ''))
       : (explicitHost.length > 0 ? `Host:${explicitHost}` :
@@ -999,6 +1007,30 @@ export default class VpnExtAbility extends VpnExtensionAbility {
           (node.tls && explicitSni.length > 0 ? `SNI:${explicitSni}` : '')));
     const srv = (node.server || '').trim();
     this.activeNodeServerIsIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(srv) || srv.indexOf(':') >= 0;
+    this.activeNodePort = node.serverPort;
+    this.activeNodeHasHost = explicitHost.length > 0;
+    this.activeNodeHasUa = explicitUa.length > 0;
+    this.activeNodeHttpMethod = (node.httpMethod || '').trim().toUpperCase();
+    const risks: Array<string> = [];
+    if (netType === 'hysteria2') {
+      risks.push('UDP/QUIC');
+    } else if (netType === 'tcp') {
+      risks.push('裸TCP无HTTP头');
+    } else {
+      if (!this.activeNodeHasHost) {
+        risks.push('缺Host');
+      }
+      if (!this.activeNodeHasUa) {
+        risks.push('缺UA');
+      }
+      if (netType === 'http' && (this.activeNodeHttpMethod.length === 0 || this.activeNodeHttpMethod === 'POST')) {
+        risks.push('HTTP-POST');
+      }
+    }
+    if (node.serverPort !== 80 && node.serverPort !== 8080 && node.serverPort !== 443) {
+      risks.push(`非常规端口${node.serverPort}`);
+    }
+    LogStore.addLog(`[vpn] 混淆体检: type=${netType} port=${node.serverPort} host=${this.activeNodeHasHost ? 'YES' : 'NO'} ua=${this.activeNodeHasUa ? 'YES' : 'NO'} ip=${this.activeNodeServerIsIp ? 'YES' : 'NO'} method=${this.activeNodeHttpMethod.length > 0 ? this.activeNodeHttpMethod : '-'} ${risks.length > 0 ? '风险=' + risks.join(',') : 'OK'}`);
     const groups = await loadGroups();
     this.notificationSettings = settings;
     // 通知只显示速率 + 运行时长(用户 2026-10-23 要求去掉节点名/分组名),不再为通知取分组名
@@ -1279,16 +1311,43 @@ export default class VpnExtAbility extends VpnExtensionAbility {
       throw new Error('VPN 启动已取消');
     }
 
-    // ---- 4.5 保护本进程后续 socket 不走 VPN(防回环,API 22+) ----
-    // 必须在启动内核前完成。protectProcessNet 只保护随后创建的 socket,
-    // 因此 proxy outbound 和 DNS bootstrap 都会稳定走底层物理网络。
-    try {
-      await withTimeout(this.vpnConnection.protectProcessNet(), 10000, '防回环保护超时');
-      LogStore.addLog('[vpn] protectProcessNet 成功:内核 socket 将绕过 VPN');
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : `${e}`;
-      LogStore.addLog(`[vpn] protectProcessNet 失败,终止启动并回滚 TUN: ${msg}`);
-      throw new Error(`防回环保护失败: ${msg}`);
+    // ---- 4.5 防回环保护 ----
+    // API >= 22 优先使用进程级 protectProcessNet()（零回调开销）；
+    // API 20/21（如 HarmonyOS 6.0.0.130）或接口不可用时自动回退为逐 socket protect(fd)（@since 11）。
+    const sdkApi: number = currentSdkApiLevel();
+    let protectedProcess: boolean = false;
+    if (sdkApi >= 22) {
+      try {
+        await withTimeout(this.vpnConnection.protectProcessNet(), 10000, '防回环保护超时');
+        protectedProcess = true;
+        CoreManager.clearProtectFdCallback();
+        LogStore.addLog('[vpn] protectProcessNet 成功:内核 socket 将绕过 VPN');
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : `${e}`;
+        LogStore.addLog(`[vpn] protectProcessNet 不可用,回退逐 socket protect(fd): ${msg}`);
+      }
+    }
+    if (!protectedProcess) {
+      const vpnConn = this.vpnConnection;
+      CoreManager.setProtectFdCallback((req: string) => {
+        const sep = req.indexOf(':');
+        if (sep <= 0) {
+          return;
+        }
+        const seq = Number(req.substring(0, sep));
+        const fd = Number(req.substring(sep + 1));
+        if (isNaN(seq) || isNaN(fd) || fd < 0 || this.vpnConnection === null || this.vpnConnection !== vpnConn) {
+          if (!isNaN(seq) && seq > 0) {
+            CoreManager.ackProtectFd(seq, false);
+          }
+          return;
+        }
+        vpnConn.protect(fd).then(
+          () => CoreManager.ackProtectFd(seq, true),
+          () => CoreManager.ackProtectFd(seq, false)
+        );
+      });
+      LogStore.addLog(`[vpn] 已启用逐 socket protect(fd) 防回环(API=${sdkApi})`);
     }
 
     // ---- 5. 启动内核(进程内 c-shared 库,无 exec) ----
@@ -1350,6 +1409,10 @@ export default class VpnExtAbility extends VpnExtensionAbility {
     const generation = this.notificationGeneration;
     const settings = this.notificationSettings;
     if (!this.started || settings === null || !settings.clashApiEnabled) {
+      return;
+    }
+    if (CoreManager.getCoreBackend() === 'native-cpp') {
+      // 纯 C/C++ 内核无 Clash API /traffic WebSocket 端口，跳过连接避免每 10s 无效重连唤醒省电。
       return;
     }
     this.trafficMeter.reset(0, 0);
